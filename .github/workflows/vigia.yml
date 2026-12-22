@@ -4,8 +4,9 @@
 # O servidor (servidor/ciclo.py) empurra um commit vazio para o ramo "batimento" a cada
 # rodada de 5 min. Se ele parar de andar, o servidor caiu — e um servidor caído não
 # consegue avisar sozinho. Este vigia roda no GitHub (de graça, repositório público),
-# confere o batimento a cada 15 min e manda o push no celular (tópico no secret NTFY_TOPICO).
-# Primeiro aviso com 45 min sem sinal; depois lembra a cada 3 h.
+# confere o batimento e manda o push no celular (tópico no secret NTFY_TOPICO).
+# O pedido é de 15 em 15 min, mas o GitHub atrasa: em 20 e 21/12/2026 rodou de 3 em 3 a 9 em 9 h. Por isso a regra olha o
+# que passou desde a conferência anterior: avisa quando os 45 min sem sinal foram cruzados e lembra a cada 3 h.
 name: vigia
 on:
   schedule:
@@ -13,6 +14,7 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: read
+  actions: read
 jobs:
   vigia:
     runs-on: ubuntu-latest
@@ -23,10 +25,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NTFY_TOPICO: ${{ secrets.NTFY_TOPICO }}
         run: |
-          quando=$(gh api "repos/${{ github.repository }}/commits/batimento" --jq .commit.committer.date)
-          idade=$(( ( $(date -u +%s) - $(date -u -d "$quando" +%s) ) / 60 ))
-          echo "último batimento: $quando ($idade min)"
-          if [ "$idade" -ge 45 ] && { [ "$idade" -lt 60 ] || [ $(( idade % 180 )) -lt 15 ]; }; then
+          R="${{ github.repository }}"
+          agora=$(date -u +%s); min() { echo $(( (agora - $(date -u -d "$1" +%s)) / 60 )); }
+          quando=$(gh api "repos/$R/commits/batimento" --jq .commit.committer.date)
+          ultima=$(gh api "repos/$R/actions/workflows/vigia.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].created_at // empty' || true)
+          idade=$(min "$quando"); antes=$(( idade - $(min "${ultima:-$quando}") ))
+          echo "último batimento: $quando ($idade min); na conferência anterior ele tinha $antes min"
+          if [ "$idade" -ge 45 ] && { [ "$antes" -lt 45 ] || [ $(( idade / 180 )) -ne $(( antes / 180 )) ]; }; then
             curl -s -H "Title: Servidor do Forno parado" -H "Priority: 5" -H "Tags: rotating_light" \
               -d "O servidor não dá sinal há $idade min: o painel parou de atualizar e os alertas também. Abra o Claude no Mac e peça para verificar o servidor." \
               "https://ntfy.sh/$NTFY_TOPICO" > /dev/null
